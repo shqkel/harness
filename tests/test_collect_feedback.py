@@ -76,6 +76,98 @@ class Collect(unittest.TestCase):
         self.assertIn("앞부분이 길다", part)
         self.assertNotIn("옛 판에서 길다", part)
 
+    def source(self, body):
+        f = self.top / "src/report-writer/.claude/skills/report-writer/SKILL.md"
+        f.parent.mkdir(parents=True)
+        f.write_text(body, encoding="utf-8")
+        return self.top / "src"
+
+    def check(self, status, *a):
+        project(self.top, "p1", f"| 2026-01-02 | 서론이 길다 | 줄임 | 하네스 | | {status} |", "2026-01-01")
+        return self.data(*a)["feedback"][0]["check"]
+
+    PROOF = "반영 2026-02-01 · `.claude/skills/report-writer/SKILL.md`「서론은 한 문단」"
+
+    def test_applied_is_confirmed_in_source(self):
+        src = self.source("- **서론은\n  한 문단**으로".replace("**", ""))
+        got = self.check(self.PROOF, "--source", src)
+        self.assertEqual((got["state"], got["not_installed"], got["installed"]), ("확인됨", ["p1"], []))
+        self.assertEqual(run(self.top / "p1", "--source", src, "--check").returncode, 0)
+
+    def test_applied_but_missing_in_source(self):
+        src = self.source("다른 내용")
+        got = self.check(self.PROOF, "--source", src)
+        self.assertEqual((got["state"], len(got["missing"])), ("원본에 없음", 1))
+        self.assertEqual(run(self.top / "p1", "--source", src, "--check").returncode, 1)
+        self.assertEqual(run(self.top / "p1", "--source", src).returncode, 0)
+
+    def test_applied_without_proof_or_source(self):
+        self.assertEqual(self.check("반영 2026-02-01")["state"], "근거 없음")
+        self.assertEqual(run(self.top / "p1", "--check").returncode, 1)
+
+    def test_applied_without_source(self):
+        self.assertEqual(self.check(self.PROOF)["state"], "확인 못 함")
+
+    def test_every_proof_must_hold_and_stay_inside(self):
+        src = self.source("서론은 한 문단")
+        (self.top / "secret.md").write_text("비밀", encoding="utf-8")
+        got = self.check(self.PROOF + ", ../../secret.md「비밀」", "--source", src)
+        self.assertEqual((got["state"], got["missing"]), ("원본에 없음", ["../../secret.md「비밀」"]))
+
+    def test_codex_layout_without_lock(self):
+        proof = self.PROOF.replace(".claude/skills/report-writer/", ".agents/skills/report-writer.orchestrate/")
+        f = self.top / "src/report-writer/.agents/skills/report-writer.orchestrate/SKILL.md"
+        f.parent.mkdir(parents=True)
+        f.write_text("서론은 한 문단", encoding="utf-8")
+        src = self.top / "src"
+        project(self.top, "p1", f"| 2026-01-02 | 서론이 길다 | 줄임 | 하네스 | | {proof} |", "2026-01-01")
+        p2 = project(self.top, "p2", "| 2026-03-01 | 앞부분이 길다 | 줄임 | 하네스 후보 | | |", "2026-01-01")
+        (p2 / ".claude/harness-lock.json").unlink()
+        f = p2 / ".agents/skills/report-writer.orchestrate/SKILL.md"
+        f.parent.mkdir(parents=True)
+        f.write_text("서론은 한 문단", encoding="utf-8")
+        self.assertEqual(self.data("--source", src)["feedback"][0]["check"]["installed"], ["p2"])
+        part = run("--all", self.top, "--source", src).stdout.split("# 2.")[1].split("# 3.")[0]
+        self.assertIn("앞부분이 길다", part)
+
+    def test_unreadable_status_fails_check(self):
+        src = self.source("서론은 한 문단")
+        for i, s in enumerate(("반영", "반영 완료", self.PROOF.replace(" 2026-02-01", "함"), self.PROOF + "「하나 더」",
+                               self.PROOF.replace("서론은 한 문단", " "))):
+            p = project(self.top, f"q{i}", f"| 2026-01-02 | 길다 | 줄임 | 하네스 | | {s} |", "2026-01-01")
+            r = run(p, "--source", src, "--check")
+            self.assertEqual(r.returncode, 1, s)
+            self.assertIn("[못 읽음]", r.stdout, s)
+
+    def test_two_harnesses_in_one_row(self):
+        src = self.source("서론은 한 문단")
+        f = src / "other/.claude/skills/other/my dir/x.md"
+        f.parent.mkdir(parents=True)
+        f.write_text("둘째 규칙", encoding="utf-8")
+        p = project(self.top, "p1", f"| 2026-01-02 | 길다 | 줄임 | 하네스 | `report-writer` + `other` | {self.PROOF}, `.claude/skills/other/my dir/x.md`「둘째 규칙」 |", "2026-01-01")
+        r = run(p, "--source", src, "--check")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("[확인됨] report-writer + other", r.stdout)
+
+    def test_filters_do_not_hide_failures(self):
+        project(self.top, "p1", "| 2026-01-02 | 길다 | 줄임 | 하네스 | | 반영 2026-02-01 |", "2026-01-01")
+        self.assertEqual(run(self.top / "p1", "--harness", "other", "--check").returncode, 1)
+        self.assertEqual(run(self.top / "p1", "--since", "2027-01-01", "--check").returncode, 1)
+
+    def test_applied_without_fix_fails_check(self):
+        src = self.source("서론은 한 문단")
+        p = project(self.top, "p1", f"| 2026-01-02 | 길다 | | 하네스 | | {self.PROOF} |", "2026-01-01")
+        self.assertEqual(run(p, "--source", src, "--check").returncode, 1)
+
+    def test_other_table_in_section(self):
+        rows = "| 2026-01-02 | 길다 | 줄임 | 하네스 | | |\n\n| 2026-01-03 | 짧다 | 늘림 | 하네스 | | |\n\n| 말 | 뜻 |\n|---|---|\n| 대기 | 아직 |"
+        project(self.top, "p1", rows, "2026-01-01")
+        self.assertEqual([r["quote"] for r in self.data()["feedback"]], ["길다", "짧다"])
+
+    def test_unfixed_result_is_listed(self):
+        project(self.top, "p1", "| 2026-01-02 | 제목이 틀렸다 | | 이 프로젝트 | | |", "2026-01-01")
+        self.assertIn("결과물을 고친 기록이 없다: 제목이 틀렸다", run("--all", self.top).stdout)
+
     def test_edited_copy(self):
         p = project(self.top, "p1", "", "2026-01-01")
         self.assertEqual(self.data()["edited"], [])

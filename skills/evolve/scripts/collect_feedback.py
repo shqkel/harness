@@ -2,16 +2,21 @@
 """여러 프로젝트의 스펙에서 사용자 피드백을 모아 하네스별로 보여 준다. 읽기만 한다.
 
     collect_feedback.py <프로젝트 폴더>… [--all <상위 폴더>] [--harness 이름] [--source <하네스 원본 저장소>]
-                        [--since YYYY-MM-DD] [--legacy] [--json]
+                        [--since YYYY-MM-DD] [--legacy] [--json] [--check]
 
 보여 주는 것
+  0. 반영 확인                 「반영」 칸에 적힌 근거 `경로「문구」` 가 하네스 원본에 실제로 있는지(--source),
+                              프로젝트에 설치된 사본에도 있는지. 결과물에서 고쳤는지는 「고친 내용」 칸으로 본다
   1. 아직 정하지 않은 피드백   spec.md 「피드백」 표에서 「반영」 칸이 비었거나 `대기` 인 행
   2. 재발 확인                 이미 반영한 피드백과, 그 뒤 새 판을 설치한 프로젝트에서 나온 피드백
   3. 손으로 고친 설치본        `.claude/harness-lock.json` 의 지문과 달라진 사본 (사본에만 있는 수정)
   4. 표가 없는 옛 스펙 (--legacy)   결정 기록·실행 로그에서 사용자 지시로 보이는 행
 
 같은 뜻의 피드백인지, 하네스로 올릴지는 판정하지 않는다. 그것은 읽는 쪽(evolve 스킬)의 일이다.
-종료 코드: 0. 넘겨받은 폴더가 없으면 2.
+문구가 있다는 것까지만 확인한다. 그 규칙이 지켜지는지는 2번(재발)으로 본다.
+하네스 파일은 Claude Code(`.claude/`)와 Codex(`.agents/`·`.codex/`) 배치를 모두 읽는다.
+종료 코드: 0. 넘겨받은 폴더가 없으면 2. --check 를 주면 반영했다는데 확인되지 않은 행, 읽지 못한 반영 칸,
+고친 내용이 빈 채 반영된 행이 있을 때 1. --harness·--since 로 가린 행도 센다.
 """
 import argparse
 import hashlib
@@ -26,6 +31,8 @@ DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 SAID = re.compile(r"사용자|승인자|발주자|피드백|지적|요청|지시|정정|user|feedback", re.I)
 APPLIED = re.compile(r"^반영\s*(?:함\s*)?(\d{4}-\d{2}-\d{2})|^applied\s+(\d{4}-\d{2}-\d{2})", re.I)
 OPEN = {"", "-", "—", "대기", "미정", "open", "pending"}
+EVIDENCE = re.compile(r"(?:`([^`]+)`\s*|([^\s`「」·,]+))「([^」]*[^\s」][^」]*)」")   # `경로`「그 파일에 있어야 할 문구」
+ROOTS = (".claude", ".agents", ".codex")
 CLOCK_SLACK = 60   # 설치가 끝나는 동안 쓰인 파일을 손 수정으로 세지 않는다
 
 
@@ -70,7 +77,9 @@ def section_rows(text, title):
         if head is None:
             head, seen = c, True
         elif all(re.fullmatch(r":?-+:?", x) for x in c if x) and any(c):
-            continue
+            if rows and rows[-1][0] == n - 1:   # 절 안의 두 번째 표 — 바로 윗줄은 자료가 아니라 머리글이다
+                head = list(cells(text.splitlines()[n - 2]))
+                rows.pop()
         elif any(c):
             rows.append((n, dict(zip(head, c + [""] * (len(head) - len(c))))))
     return rows if seen else None
@@ -140,6 +149,66 @@ def load_lock(project):
         return {}
 
 
+def names_of(harness):
+    """하네스 칸 → 이름 목록. `a` + `b`, a + b, a, b 를 모두 받는다."""
+    return [x for x in (y.strip("` ") for y in re.split(r"\s*[+,]\s*", harness)) if x]
+
+
+def harness_home(source, name):
+    """원본 저장소에서 하네스 폴더. 원본을 안 줬거나 못 찾으면 None."""
+    return next((h for h in (source / name, source / "decks" / name)
+                 if any((h / r).is_dir() for r in ROOTS)), None) if source and name else None
+
+
+def has_phrase(base, rel, phrase):
+    f = (base / rel).resolve()
+    if not f.is_relative_to(base.resolve()) or not f.is_file():
+        return False
+    flat = lambda s: re.sub(r"\s+", " ", s).strip()
+    return flat(phrase) in flat(f.read_text(encoding="utf-8", errors="replace"))
+
+
+def applied_day(status):
+    m = APPLIED.search(status.strip("` "))
+    return next(filter(None, m.groups())) if m else None
+
+
+def claims_applied(status):
+    """반영했다고 적었거나, 대기·안 함 어느 쪽으로도 읽히지 않는 칸."""
+    s = status.strip("` ").lower()
+    return s not in OPEN and not s.startswith("안 함")
+
+
+def installed_in(project, name, lock):
+    # 진입 스킬 이름은 `{하네스}` 이거나 `{하네스}.{동작}` 이다
+    return name in lock or any(d.name == name or d.name.startswith(name + ".")
+                               for r in ROOTS for d in (project / r / "skills").glob("*"))
+
+
+def verify(row, source, projects):
+    """반영했다는 행 하나를 파일과 대조한다. projects = [(폴더, lock)]."""
+    proof = [(a or b, x) for a, b, x in EVIDENCE.findall(row["status"])]
+    names = names_of(row["harness"])
+    homes = [h for h in (harness_home(source, x) for x in names) if h]
+    missing = []
+    if not row["applied"] or row["status"].count("「") != len(proof):
+        state = "못 읽음"
+    elif not proof:
+        state = "근거 없음"
+    elif not homes:
+        state = "확인 못 함"
+    else:   # 하네스가 여럿이면 근거마다 그중 한 곳에 있으면 된다
+        missing = [f"{f}「{x}」" for f, x in proof if not any(has_phrase(h, f, x) for h in homes)]
+        state = "원본에 없음" if missing else "확인됨"
+    # 설치되는 파일의 문구만 사본에서 찾을 수 있다
+    shipped = [(f, x) for f, x in proof if f.split("/")[0] in ROOTS]
+    have, lack = [], []
+    for p, lock in projects:
+        if shipped and all(installed_in(p, x, lock) for x in names):
+            (have if all(has_phrase(p, f, x) for f, x in shipped) else lack).append(p.name)
+    return {"state": state, "missing": missing, "installed": have, "not_installed": lack}
+
+
 def edited_copies(project, lock, source):
     out = []
     for name, e in lock.items():
@@ -151,7 +220,7 @@ def edited_copies(project, lock, source):
             t0 = datetime.fromisoformat(e.get("installed_at", "")).timestamp() + CLOCK_SLACK
         except ValueError:
             t0 = None
-        home = next((h for h in (source / name, source / "decks" / name) if (h / ".claude").is_dir()), None) if source else None
+        home = harness_home(source, name)
         changed = []
         for p in paths:
             if not p.exists():
@@ -183,11 +252,14 @@ def scan(project, source):
         if rows is None:
             rows = section_rows(text, "Feedback")
         for n, r in rows or []:
-            h = pick(r, "하네스", "Harness").strip("` ")
+            if not any(k.startswith(("원문", "Quote")) for k in r):
+                continue   # 절 안에 둔 다른 표
+            h = " + ".join(names_of(pick(r, "하네스", "Harness")))
             h = h if h not in OPEN else owner.get(spec.parent.name, "") or "(하네스 모름)"
             table.append({**base, "line": n, "date": pick(r, "날짜", "Date"), "quote": pick(r, "원문", "Quote"),
                           "fix": pick(r, "고친", "Fix"), "scope": pick(r, "범위", "Scope").strip("` "), "harness": h,
-                          "status": pick(r, "반영", "Status"), "installed": lock.get(h, {}).get("version")})
+                          "status": pick(r, "반영", "Status"), "applied": applied_day(pick(r, "반영", "Status")),
+                          "installed": lock.get(h, {}).get("version")})
         if rows is None:   # 표가 비어 있는 새 스펙은 옛 스펙이 아니다
             for title in ("결정 기록", "실행 로그"):
                 for n, r in section_rows(text, title) or []:
@@ -203,6 +275,34 @@ def short(s, n=160):
     return s if len(s) <= n else s[:n] + "…"
 
 
+def report_applied(table):
+    done = [r for r in table if r["applied"]]
+    refused = [r for r in table if r["status"].strip("` ").startswith("안 함")]
+    waiting = [r for r in table if r["status"].strip("` ").lower() in OPEN]
+    odd = [r for r in table if r["check"] and not r["applied"]]
+    print(f"# 0. 반영 확인 — 피드백 {len(table)}건: 하네스에 반영 {len(done)} · 안 함 {len(refused)} · 아직 {len(waiting)}"
+          + (f" · 반영 칸을 못 읽음 {len(odd)}" if odd else ""))
+    unfixed = [r for r in table if r["fix"].strip("` ") in OPEN]
+    for r in unfixed:
+        print(f"- 결과물을 고친 기록이 없다: {short(r['quote'], 90)} — {r['project']} · {r['spec']}:{r['line']}")
+    for r in done + odd:
+        c = r["check"]
+        print(f"- [{c['state']}] {r['harness']} · {r['applied'] or short(r['status'], 40)} · {short(r['fix'] or r['quote'], 90)}")
+        for m in c["missing"]:
+            print(f"    원본에서 못 찾음: {m}")
+        if c["installed"] or c["not_installed"]:
+            print(f"    설치본: 들어 있음 {len(c['installed'])}곳, 아직 옛 판 {len(c['not_installed'])}곳"
+                  + (f" (들어 있는 곳: {', '.join(c['installed'])})" if c["installed"] else ""))
+    states = {r["check"]["state"] for r in done + odd}
+    if "못 읽음" in states:
+        print("  「못 읽음」 = 반영 칸을 `반영 YYYY-MM-DD · `경로`「문구」` 로 고친다. 문구마다 경로가 있어야 한다")
+    if "근거 없음" in states:
+        print("  「근거 없음」 = 날짜만 적혀 있다. 반영 칸에 `경로「문구」` 를 덧붙이면 대조한다")
+    if "확인 못 함" in states:
+        print("  「확인 못 함」 = `--source` 로 원본 저장소를 주지 않았거나 그 안에서 하네스를 찾지 못했다")
+    print()
+
+
 def report(table, legacy, edited, show_legacy):
     def by(rows):
         d = defaultdict(list)
@@ -210,6 +310,7 @@ def report(table, legacy, edited, show_legacy):
             d[r["harness"]].append(r)
         return sorted(d.items())
 
+    report_applied(table)
     waiting = [r for r in table if r["status"].strip("` ").lower() in OPEN]
     ups = [r for r in waiting if not r["scope"].startswith(("이 프로젝트", "이 과정", "project"))]
     print(f"# 1. 아직 정하지 않은 피드백 — {len(ups)}건 (이 프로젝트만으로 정한 {len(waiting) - len(ups)}건은 뺐다)")
@@ -221,11 +322,11 @@ def report(table, legacy, edited, show_legacy):
     print("\n# 2. 재발 확인")
     any_done = False
     for h, rows in by(table):
-        done = [(r, next(filter(None, m.groups()))) for r in rows if (m := APPLIED.search(r["status"].strip("` ")))]
-        for r, day in done:
-            any_done = True
-            # 그날 이후 판을 설치한 프로젝트라야 반영한 규칙을 쓴 것이다. 반영한 그 스펙 자신은 뺀다
-            later = [x for x in rows if x["path"] != r["path"] and x["installed"] and x["installed"] >= day
+        for r in (r for r in rows if r["applied"]):
+            any_done, day = True, r["applied"]
+            # 반영한 규칙을 쓴 프로젝트만 본다 — 그날 이후 판을 설치했거나 사본에 그 문구가 있다. 반영한 그 스펙 자신은 뺀다
+            later = [x for x in rows if x["path"] != r["path"]
+                     and ((x["installed"] or "") >= day or x["project"] in r["check"]["installed"])
                      and (DATE.search(x["date"]) or [""])[0] >= day]
             print(f"- {h} · {day} 반영 · {short(r['quote'], 90)} ({r['project']})")
             for x in later:
@@ -267,6 +368,7 @@ def main():
     ap.add_argument("--since", help="이 날짜 이후 피드백만")
     ap.add_argument("--legacy", action="store_true")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--check", action="store_true", help="반영했다는데 확인되지 않은 행이 있으면 종료 코드 1")
     a = ap.parse_args()
     found = [Path(p).expanduser() for p in a.projects]
     for top in a.all:
@@ -274,7 +376,7 @@ def main():
             print(f"폴더가 없다: {top}", file=sys.stderr)
             return 2
         found += [p for p in sorted(Path(top).expanduser().iterdir())
-                  if (p / "specs").is_dir() or (p / ".claude/harness-lock.json").is_file()]
+                  if (p / "specs").is_dir() or (p / ".claude/harness-lock.json").is_file() or (p / ".agents/skills").is_dir()]
     found = list(dict.fromkeys(p.resolve() for p in found))
     if not found or any(not p.is_dir() for p in found):
         print("볼 프로젝트 폴더가 없다: " + (", ".join(str(p) for p in found if not p.is_dir()) or "인자 없음"), file=sys.stderr)
@@ -287,6 +389,10 @@ def main():
     for p in found:
         for acc, got in zip((table, legacy, edited), scan(p, source)):
             acc += got
+    where = [(p, load_lock(p)) for p in found]
+    for r in table:
+        r["check"] = verify(r, source, where) if claims_applied(r["status"]) else None
+    bad = [r for r in table if r["check"] and (r["check"]["state"] != "확인됨" or r["fix"].strip("` ") in OPEN)]
     if a.harness:
         table, legacy, edited = ([r for r in x if a.harness in r["harness"].split(" + ")] for x in (table, legacy, edited))
     if a.since:
@@ -297,6 +403,9 @@ def main():
     else:
         print(f"프로젝트 {len(found)}곳\n")
         report(table, legacy, edited, a.legacy)
+    if a.check and bad:
+        print(f"확인되지 않은 반영 {len(bad)}건: " + ", ".join(f"{r['project']}/{r['spec']}:{r['line']}" for r in bad), file=sys.stderr)
+        return 1
     return 0
 
 
