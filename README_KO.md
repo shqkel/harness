@@ -120,7 +120,7 @@ cp -r skills/evolve ~/.claude/skills/harness-evolve
 
 ## 포크 변경사항 — 원본 대비 무엇을 더했나
 
-**원본:** [revfactory/harness](https://github.com/revfactory/harness) v2.1.0 (`main` @ `92d9f1b`, 2026-09-28) · **이 포크:** v2.3.1 · 전체 이력은 [CHANGELOG.md](CHANGELOG.md).
+**원본:** [revfactory/harness](https://github.com/revfactory/harness) v2.1.0 (`main` @ `92d9f1b`, 2026-09-28) · **이 포크:** v2.4.0 · 전체 이력은 [CHANGELOG.md](CHANGELOG.md).
 
 이 포크의 버전은 원본과 따로 센다. 포크 v1.3.0~v1.4.2는 원본 v1.2.0 위에 쌓은 것이고, 포크 v2.0.0은 원본 v2.1.0을 병합한 뒤 그 기능을 v2 구조에 다시 옮긴 것이다. 실행 엔진(3중 실행 모드·품질 패턴·모델 티어·`harness:evolve`)은 원본 그대로다.
 
@@ -132,7 +132,7 @@ cp -r skills/evolve ~/.claude/skills/harness-evolve
 - **0-1** — 같은 규칙을 하네스 구축 작업 자체에 적용한다. 범위가 모호하면 Draft로 멈춰 합의한다.
 - 스펙은 **프로젝트 폴더 최상위 `specs/`**에 두고, 메인 에이전트만 쓴다.
 
-- **「피드백」 표 → `/sharness:evolve`** — 사용자가 고치라고 한 말을 스펙에 원문으로 모으고, 프로젝트가 끝나면 `skills/evolve/scripts/collect_feedback.py`로 여러 프로젝트의 것을 하네스별로 모아 원본에 되돌린다. 다음 프로젝트에서 같은 지적이 다시 나오는지도 본다.
+- **「피드백」 표 → `/sharness:evolve`** — 사용자가 고치라고 한 말을 스펙에 원문으로 모으고, 프로젝트가 끝나면 `skills/evolve/scripts/collect_feedback.py`로 여러 프로젝트의 것을 하네스별로 모아 원본에 되돌린다. 반영했다고 적은 규칙이 원본과 설치본에 실제로 있는지 대조하고(`--source`, `--check`), 다음 프로젝트에서 같은 지적이 다시 나오는지도 본다.
 
 ### 2. 명명 규칙 (SKILL.md 2-4)
 
