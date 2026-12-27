@@ -130,6 +130,40 @@ class Collect(unittest.TestCase):
         part = run("--all", self.top, "--source", src).stdout.split("# 2.")[1].split("# 3.")[0]
         self.assertIn("앞부분이 길다", part)
 
+    def test_unreadable_status_fails_check(self):
+        src = self.source("서론은 한 문단")
+        for i, s in enumerate(("반영", "반영 완료", self.PROOF.replace(" 2026-02-01", "함"), self.PROOF + "「하나 더」",
+                               self.PROOF.replace("서론은 한 문단", " "))):
+            p = project(self.top, f"q{i}", f"| 2026-01-02 | 길다 | 줄임 | 하네스 | | {s} |", "2026-01-01")
+            r = run(p, "--source", src, "--check")
+            self.assertEqual(r.returncode, 1, s)
+            self.assertIn("[못 읽음]", r.stdout, s)
+
+    def test_two_harnesses_in_one_row(self):
+        src = self.source("서론은 한 문단")
+        f = src / "other/.claude/skills/other/my dir/x.md"
+        f.parent.mkdir(parents=True)
+        f.write_text("둘째 규칙", encoding="utf-8")
+        p = project(self.top, "p1", f"| 2026-01-02 | 길다 | 줄임 | 하네스 | `report-writer` + `other` | {self.PROOF}, `.claude/skills/other/my dir/x.md`「둘째 규칙」 |", "2026-01-01")
+        r = run(p, "--source", src, "--check")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("[확인됨] report-writer + other", r.stdout)
+
+    def test_filters_do_not_hide_failures(self):
+        project(self.top, "p1", "| 2026-01-02 | 길다 | 줄임 | 하네스 | | 반영 2026-02-01 |", "2026-01-01")
+        self.assertEqual(run(self.top / "p1", "--harness", "other", "--check").returncode, 1)
+        self.assertEqual(run(self.top / "p1", "--since", "2027-01-01", "--check").returncode, 1)
+
+    def test_applied_without_fix_fails_check(self):
+        src = self.source("서론은 한 문단")
+        p = project(self.top, "p1", f"| 2026-01-02 | 길다 | | 하네스 | | {self.PROOF} |", "2026-01-01")
+        self.assertEqual(run(p, "--source", src, "--check").returncode, 1)
+
+    def test_other_table_in_section(self):
+        rows = "| 2026-01-02 | 길다 | 줄임 | 하네스 | | |\n\n| 2026-01-03 | 짧다 | 늘림 | 하네스 | | |\n\n| 말 | 뜻 |\n|---|---|\n| 대기 | 아직 |"
+        project(self.top, "p1", rows, "2026-01-01")
+        self.assertEqual([r["quote"] for r in self.data()["feedback"]], ["길다", "짧다"])
+
     def test_unfixed_result_is_listed(self):
         project(self.top, "p1", "| 2026-01-02 | 제목이 틀렸다 | | 이 프로젝트 | | |", "2026-01-01")
         self.assertIn("결과물을 고친 기록이 없다: 제목이 틀렸다", run("--all", self.top).stdout)
