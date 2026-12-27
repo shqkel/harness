@@ -1,0 +1,117 @@
+"""collect_feedback.py 시험 — `python3 -m unittest discover tests`"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "skills/evolve/scripts/collect_feedback.py"
+sys.path.insert(0, str(SCRIPT.parent))
+from collect_feedback import cells, tree_hash  # noqa: E402
+
+HEAD = "| 날짜 | 원문 | 고친 내용 | 범위 | 하네스 | 반영 |\n|---|---|---|---|---|---|\n"
+
+
+def project(top, name, rows, version, day="2026-01-01", legacy=False):
+    p = top / name
+    (p / "specs/001-a").mkdir(parents=True)
+    (p / "specs/index.md").write_text(
+        "| 하네스 | 표기 | 산출물 |\n|---|---|---|\n| report-writer | `rw` | out/ |\n\n"
+        "| 번호 | 제목 | 하네스 | 상태 |\n|---|---|---|---|\n| [001](001-a/spec.md) | 가 | `rw` | Done |\n", encoding="utf-8")
+    body = f"## 실행 로그\n\n| 날짜 | 이벤트 | 결과 |\n|---|---|---|\n| {day} | 사용자 지적: 길다 | 줄임 |\n" if legacy else f"## 피드백\n\n{HEAD}{rows}\n"
+    (p / "specs/001-a/spec.md").write_text(
+        f"# 스펙 001\n\n```markdown\n## 피드백\n{HEAD}| x | 예시 | x | 하네스 | x | |\n```\n\n{body}", encoding="utf-8")
+    sk = p / ".claude/skills/report-writer"
+    sk.mkdir(parents=True)
+    (sk / "SKILL.md").write_text("v1", encoding="utf-8")
+    old = time.time() - 9999
+    os.utime(sk / "SKILL.md", (old, old))
+    (p / ".claude/harness-lock.json").write_text(json.dumps({"harnesses": {"report-writer": {
+        "version": version, "hash": tree_hash([sk]), "agents": [], "skills": ["report-writer"],
+        "installed_at": datetime.fromtimestamp(time.time() - 5000).isoformat(timespec="seconds")}}}), encoding="utf-8")
+    return p
+
+
+def run(*a):
+    return subprocess.run([sys.executable, str(SCRIPT), *map(str, a)], capture_output=True, text=True, encoding="utf-8")
+
+
+class Collect(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.top = Path(self.tmp.name)
+
+    def data(self, *a):
+        r = run("--all", self.top, "--json", *a)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_cells(self):
+        self.assertEqual(cells(r"| a \| b | `x|y` | |"), ["a | b", "`x|y`", ""])
+
+    def test_table_and_alias(self):
+        project(self.top, "p1", "| 2026-01-02 | 서론이 길다 | 줄임 | 하네스 후보 | | |", "2026-01-01")
+        got = self.data()["feedback"]
+        self.assertEqual(len(got), 1)   # 코드 블록 안 템플릿 예시는 세지 않는다
+        self.assertEqual((got[0]["harness"], got[0]["installed"]), ("report-writer", "2026-01-01"))
+
+    def test_project_only_is_hidden(self):
+        project(self.top, "p1", "| 2026-01-02 | 로고를 왼쪽에 | 옮김 | 이 프로젝트 | | |\n| 2026-01-02 | 표가 깨진다 | 고침 | 하네스 | | |", "2026-01-01")
+        out = run("--all", self.top).stdout
+        self.assertIn("표가 깨진다", out)
+        self.assertNotIn("로고를 왼쪽에", out)
+
+    def test_recurrence_needs_new_version(self):
+        project(self.top, "p1", "| 2026-01-02 | 서론이 길다 | 줄임 | 하네스 | | 반영 2026-02-01 |", "2026-01-01")
+        project(self.top, "p2", "| 2026-03-01 | 앞부분이 길다 | 줄임 | 하네스 후보 | | |", "2026-02-01")
+        project(self.top, "p3", "| 2026-03-01 | 옛 판에서 길다 | 줄임 | 하네스 후보 | | |", "2026-01-01")
+        part = run("--all", self.top).stdout.split("# 2.")[1].split("# 3.")[0]
+        self.assertIn("앞부분이 길다", part)
+        self.assertNotIn("옛 판에서 길다", part)
+
+    def test_edited_copy(self):
+        p = project(self.top, "p1", "", "2026-01-01")
+        self.assertEqual(self.data()["edited"], [])
+        (p / ".claude/skills/report-writer/SKILL.md").write_text("v1 + 손 수정", encoding="utf-8")
+        src = self.top / "src/report-writer/.claude/skills/report-writer"
+        src.mkdir(parents=True)
+        (src / "SKILL.md").write_text("v2", encoding="utf-8")
+        e = self.data("--source", self.top / "src")["edited"]
+        self.assertEqual(e[0]["changed"], [{"file": "skills/report-writer/SKILL.md", "state": "원본과 다름"}])
+
+    def test_legacy(self):
+        project(self.top, "p1", "", "2026-01-01", legacy=True)
+        self.assertEqual(len(self.data()["legacy"]), 1)
+        self.assertNotIn("길다", run("--all", self.top).stdout)
+
+    def test_empty_table_is_not_legacy(self):
+        p = project(self.top, "p1", "", "2026-01-01")
+        with (p / "specs/001-a/spec.md").open("a", encoding="utf-8") as f:
+            f.write("\n## 실행 로그\n\n| 날짜 | 이벤트 | 결과 |\n|---|---|---|\n| 2026-01-01 | 사용자 요청 | 시작 |\n")
+        self.assertEqual(self.data()["legacy"], [])
+
+    def test_scope_in_backticks(self):
+        project(self.top, "p1", "| 2026-01-02 | 로고를 왼쪽에 | 옮김 | `이 과정` | | |", "2026-01-01")
+        self.assertNotIn("로고를 왼쪽에", run("--all", self.top).stdout)
+
+    def test_bad_input(self):
+        self.assertEqual(run("--all", self.top / "none").returncode, 2)
+        self.assertEqual(run(self.top, "--source", self.top / "none").returncode, 2)
+        self.assertEqual(run().returncode, 2)
+        self.assertEqual(run(self.top / "none").returncode, 2)
+
+    def test_template_columns_match(self):
+        t = (ROOT / "skills/harness/references/spec-tracking.md").read_text(encoding="utf-8")
+        tpl = re.search(r"## spec\.md 템플릿\s*\n+```markdown\n(.*?)\n```", t, re.S).group(1)
+        self.assertIn(HEAD.splitlines()[0], tpl)
+
+
+if __name__ == "__main__":
+    unittest.main()
