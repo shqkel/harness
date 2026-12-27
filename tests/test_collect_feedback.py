@@ -80,6 +80,9 @@ class Collect(unittest.TestCase):
         p = project(self.top, "p1", "", "2026-01-01")
         self.assertEqual(self.data()["edited"], [])
         (p / ".claude/skills/report-writer/SKILL.md").write_text("v1 + 손 수정", encoding="utf-8")
+        out = run("--all", self.top).stdout
+        self.assertIn("비교 안 함", out)
+        self.assertNotIn("원본과 다른 파일", out)
         src = self.top / "src/report-writer/.claude/skills/report-writer"
         src.mkdir(parents=True)
         (src / "SKILL.md").write_text("v2", encoding="utf-8")

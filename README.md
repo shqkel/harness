@@ -120,7 +120,7 @@ A controlled A/B on 15 software-engineering tasks measured the effect of structu
 
 ## Fork changes — what this fork adds
 
-**Upstream:** [revfactory/harness](https://github.com/revfactory/harness) v2.1.0 (`main` @ `92d9f1b`, 2026-09-28) · **This fork:** v2.3.0 · Full history in [CHANGELOG.md](CHANGELOG.md) (Korean).
+**Upstream:** [revfactory/harness](https://github.com/revfactory/harness) v2.1.0 (`main` @ `92d9f1b`, 2026-09-28) · **This fork:** v2.3.1 · Full history in [CHANGELOG.md](CHANGELOG.md) (Korean).
 
 This fork keeps its own version line. Fork v2.0.0 merges upstream v2.1.0 and re-ports the fork's conventions onto the v2 structure; the execution engine (three execution modes, quality patterns, model tiers, `harness:evolve`) is upstream as-is.
 

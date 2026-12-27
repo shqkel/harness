@@ -240,9 +240,11 @@ def report(table, legacy, edited, show_legacy):
         print("설치 뒤 원본이 먼저 나아가서 달라진 파일도 섞여 있다. 내용을 보고 사본에만 있는 수정을 가려낸다")
     for e in edited:
         left = [c for c in e["changed"] if c["state"] != "원본과 같음"]
-        print(f"\n- {e['project']} · {e['harness']} (설치 판 {e['version']}) — 고친 파일 {len(e['changed'])}개, 원본과 다른 파일 {len(left)}개")
+        blind = any(c["state"] == "원본과 비교 안 함" for c in left)
+        tail = "원본과 비교 안 함(`--source` 로 원본 저장소를 준다)" if blind else f"원본과 다른 파일 {len(left)}개"
+        print(f"\n- {e['project']} · {e['harness']} (설치 판 {e['version']}) — 고친 파일 {len(e['changed'])}개, {tail}")
         for c in left:
-            print(f"    {c['file']} · {c['state']}")
+            print(f"    {c['file']}" + ("" if blind else f" · {c['state']}"))
         if not e["changed"]:
             print("    지문은 다르지만 설치 뒤 바뀐 파일을 시각으로 찾지 못했다 — 원본과 직접 비교한다")
 
