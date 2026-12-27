@@ -120,7 +120,7 @@ cp -r skills/evolve ~/.claude/skills/harness-evolve
 
 ## 포크 변경사항 — 원본 대비 무엇을 더했나
 
-**원본:** [revfactory/harness](https://github.com/revfactory/harness) v2.1.0 (`main` @ `92d9f1b`, 2026-09-28) · **이 포크:** v2.3.0 · 전체 이력은 [CHANGELOG.md](CHANGELOG.md).
+**원본:** [revfactory/harness](https://github.com/revfactory/harness) v2.1.0 (`main` @ `92d9f1b`, 2026-09-28) · **이 포크:** v2.3.1 · 전체 이력은 [CHANGELOG.md](CHANGELOG.md).
 
 이 포크의 버전은 원본과 따로 센다. 포크 v1.3.0~v1.4.2는 원본 v1.2.0 위에 쌓은 것이고, 포크 v2.0.0은 원본 v2.1.0을 병합한 뒤 그 기능을 v2 구조에 다시 옮긴 것이다. 실행 엔진(3중 실행 모드·품질 패턴·모델 티어·`harness:evolve`)은 원본 그대로다.
 
